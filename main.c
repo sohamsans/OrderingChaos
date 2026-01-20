@@ -54,11 +54,10 @@ static void vec_free(StrVec *v) {
     free(v->arr);
 }
 
-static void load_wordlist(const char *path, StrVec *out, int *maxlen) {
+static void load_list(const char *path, StrVec *out, int *maxlen) {
     char *txt = read_file_to_string(path);
     if (!txt) { fprintf(stderr, "Failed to open %s\n", path); exit(1); }
     char *p = txt;
-    *maxlen = 0;
     while (*p) {
         char *line = p;
         while (*p && *p != '\n' && *p != '\r') p++;
@@ -102,23 +101,38 @@ static int suffix_matches(const char *buf, int buflen, const char *phrase, int p
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        printf("usage: %s <n>  (reads wordlist.txt in cwd, writes freq.txt)\n", argv[0]);
+        printf("usage: %s <n>  (reads wordlist.txt and sentences.txt in cwd, writes freq.txt)\n", argv[0]);
         return 1;
     }
     long n = atol(argv[1]);
     if (n <= 0) { fprintf(stderr, "n must be positive\n"); return 1; }
 
     StrVec words; vec_init(&words);
+    StrVec sentences; vec_init(&sentences);
     int maxlen = 0;
-    load_wordlist("wordlist.txt", &words, &maxlen);
+
+    load_list("wordlist.txt", &words, &maxlen);
     if (words.len == 0) {
         fprintf(stderr, "No words loaded from wordlist.txt\n");
         vec_free(&words);
+        vec_free(&sentences);
         return 1;
+    }
+
+    load_list("sentences.txt", &sentences, &maxlen);
+    if (sentences.len == 0) {
+        printf("Note: No sentences loaded from sentences.txt (optional)\n");
     }
 
     long *counts = calloc(words.len, sizeof(long));
     if (!counts) { fprintf(stderr, "counts allocation failed\n"); return 1; }
+
+    long *sent_counts = calloc(sentences.len, sizeof(long));
+    if (!sent_counts && sentences.len > 0) {
+         fprintf(stderr, "sent_counts allocation failed\n");
+         free(counts);
+         return 1;
+    }
 
     char *charset = NULL;
     int charset_len = 0;
@@ -130,22 +144,27 @@ int main(int argc, char **argv) {
         charset = realloc(charset, charset_len + 2);
         charset[charset_len++] = (char)c;
     }
-    int ranges[][2] = { {33,47}, {58,64}, {91,96}, {123,126} };
+    // Changed {33,47} to {32,47} to include space (32)
+    int ranges[][2] = { {32,47}, {58,64}, {91,96}, {123,126} };
     for (int r = 0; r < 4; r++) {
         for (int c = ranges[r][0]; c <= ranges[r][1]; c++) {
             charset = realloc(charset, charset_len + 2);
             charset[charset_len++] = (char)c;
         }
     }
-    if (!charset) { fprintf(stderr, "charset allocation failed\n"); free(counts); return 1; }
+    if (!charset) { fprintf(stderr, "charset allocation failed\n"); free(counts); if(sent_counts) free(sent_counts); return 1; }
     charset[charset_len] = '\0';
 
     char *buf = malloc(maxlen + 1);
-    if (!buf) { fprintf(stderr, "buf allocation failed\n"); free(charset); free(counts); return 1; }
+    if (!buf) { fprintf(stderr, "buf allocation failed\n"); free(charset); free(counts); if(sent_counts) free(sent_counts); return 1; }
     int buflen = 0;
     buf[0] = '\0';
 
     srand((unsigned)time(NULL));
+
+    printf("Generating %ld chars... watching for words and sentences...\n", n);
+
+    long total_sent_matches = 0;
 
     for (long i = 0; i < n; i++) {
         char ch = charset[rand() % charset_len];
@@ -158,10 +177,21 @@ int main(int argc, char **argv) {
             buflen = maxlen;
             buf[buflen] = '\0';
         }
+
         for (int wi = 0; wi < words.len; wi++) {
             int phlen = (int)strlen(words.arr[wi]);
             if (suffix_matches(buf, buflen, words.arr[wi], phlen)) {
                 counts[wi] += 1;
+                printf("Found word: %s\n", words.arr[wi]);
+            }
+        }
+
+        for (int si = 0; si < sentences.len; si++) {
+            int phlen = (int)strlen(sentences.arr[si]);
+            if (suffix_matches(buf, buflen, sentences.arr[si], phlen)) {
+                sent_counts[si] += 1;
+                total_sent_matches++;
+                printf(">>> FOUND SENTENCE: %s\n", sentences.arr[si]);
             }
         }
     }
@@ -171,13 +201,16 @@ int main(int argc, char **argv) {
     long total_matches = 0;
     for (int i = 0; i < words.len; i++) total_matches += counts[i];
 
-    printf("done. freq.txt updated. Generated %ld chars (letters+punctuation only).\n", n);
+    printf("done. freq.txt updated. Generated %ld chars (letters+punctuation+space).\n", n);
     printf("Total word matches: %ld\n", total_matches);
+    printf("Total sentence matches: %ld\n", total_sent_matches);
 
     free(buf);
     free(charset);
     free(counts);
+    if(sent_counts) free(sent_counts);
     vec_free(&words);
+    vec_free(&sentences);
     return 0;
 }
 
